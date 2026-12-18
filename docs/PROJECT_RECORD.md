@@ -11,7 +11,7 @@ Last updated: 2026-12-18 (session 1)
 | 3 Nutrition and progress (food log, weight, measurements, strength, charts, export/import) | Built and tested; progress photos **not built** |
 | 4 Calendar integration | Sync script written and tested against a simulated Calendar API. **Not run against your Google account.** No calendar or events created. |
 | 5 Testing | Automated tests pass (see section 5). Tests that need your iPhone and Safari are still outstanding. |
-| 6 Deployment | **Waiting for your approval.** Nothing has been published publicly. Private preview only. |
+| 6 Deployment | **Live** at https://kwadjosse.github.io/daily-discipline/ (approved 2026-12-18) |
 
 ## 2. Architecture decisions
 
@@ -90,8 +90,8 @@ Not yet verified: the real Google Apps Script runtime with the `calendar.app.cre
 
 | # | Approval | Status |
 |---|---|---|
-| A1 | Hosting choice: GitHub Pages (code in a new **public** repo, no personal data) vs Cloudflare Pages (private repo; needs a free Cloudflare account you create) | Pending |
-| A2 | Publish the app at the chosen URL | Pending |
+| A1 (approved: GitHub Pages) | Hosting choice: GitHub Pages (code in a new **public** repo, no personal data) vs Cloudflare Pages (private repo; needs a free Cloudflare account you create) | Pending |
+| A2 | Publish the app at the chosen URL | Approved and done 2026-12-18 |
 | A3 | Run the calendar preview in your Google account, then apply the first sync | Pending (shows preview first) |
 | A4 | Review the proposed weekend-overtime and day-off routines | Pending |
 
@@ -112,4 +112,8 @@ Not yet verified: the real Google Apps Script runtime with the `calendar.app.cre
 
 ## 10. Deployment details
 
-None yet. Private preview (only you can open it): https://claude.ai/artifact/1r1viQV34ByGNgBMoLL8cY. In that preview, pop-up confirmations, backup download, offline mode and Add to Home Screen are blocked by the preview frame, and data may not persist. It is for looking at the app, not for daily use.
+- Repo: https://github.com/kwadjosse/daily-discipline (public, code only)
+- Live app: https://kwadjosse.github.io/daily-discipline/
+- Deploys automatically on every push to main via `.github/workflows/pages.yml`. Only the 10 app files are published, not tests or docs.
+- Verified 2026-12-18 in desktop Chrome: loads over HTTPS, offline worker active, manifest and icons served, no console errors, test files not served.
+- To release an update: bump `CACHE` in sw.js, push to main.
