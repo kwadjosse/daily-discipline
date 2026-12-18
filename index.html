@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en-GB" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0f1311">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Discipline">
+<title>Daily Discipline</title>
+<meta name="claude:search" content="A mobile-first personal fitness and lifestyle tracker with a dark, muted-green dashboard. Track home or gym workouts with a rest timer, daily routines around shift work, nutrition, habits and body-weight progress. Similar to a workout log and habit tracker app.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top"><span id="appname">Daily Discipline</span><button id="settingsBtn" class="icon" aria-label="Settings">⚙︎</button></header>
+<main id="main"><p class="muted">Loading…</p></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<nav aria-label="Main">
+  <button data-v="today"><span class="ni">◉</span>Today</button>
+  <button data-v="train"><span class="ni">▲</span>Train</button>
+  <button data-v="nutrition"><span class="ni">◆</span>Nutrition</button>
+  <button data-v="progress"><span class="ni">↗</span>Progress</button>
+  <button data-v="schedule"><span class="ni">▦</span>Schedule</button>
+</nav>
+<noscript>Daily Discipline needs JavaScript enabled.</noscript>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
