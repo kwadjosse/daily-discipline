@@ -171,6 +171,52 @@ function finishWorkout(rpe, notes) {
   render();
 }
 
+// ---------- hours, overtime, leave & pay ----------
+const LOG_TYPES = { work: 'Worked (incl. overtime)', absence: 'Absence', personal: 'Personal holiday', workhol: 'Work holiday (bank holiday / site closed)' };
+const ABS_REASONS = ['Sick', 'Unpaid leave', 'Family / emergency', 'Other'];
+const isContractDay = date => { const k = (S.overrides[date] || {}).shift || S.week[dow(date)]; const wd = dow(date) >= 1 && dow(date) <= 5; return wd && (S.week[dow(date)] === 'standard' || k === 'standard' || k === 'weekdayOT'); };
+const spanHours = (a, b) => { let m = mins(b) - mins(a); if (m <= 0) m += 1440; return m / 60; };
+function defaultShiftTimes(date) { const w = dayInfo(date).items.find(i => i.cat === 'work'); return w ? { start: w.t, end: w.end } : { start: dow(date) % 6 === 0 ? '06:00' : '10:00', end: dow(date) % 6 === 0 ? '16:00' : '22:00' }; }
+function entryCalc(date, e) {
+  const P = S.pay, weekend = dow(date) === 0 || dow(date) === 6, contr = isContractDay(date) ? +P.contracted || 0 : 0;
+  const z = { worked: 0, normal: 0, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0 };
+  if (!e) return z;
+  if (e.type === 'work') {
+    const tot = Math.max(0, spanHours(e.start, e.end) - (+(e.breakMins ?? P.breakMins) || 0) / 60), normal = Math.min(tot, contr), ot = tot - normal;
+    return { ...z, worked: tot, normal, otWeekday: weekend ? 0 : ot, otWeekend: weekend ? ot : 0 };
+  }
+  const h = e.hours != null ? +e.hours : contr;
+  return { ...z, leave: e.type === 'absence' ? 0 : h, absence: e.type === 'absence' ? 1 : 0, paidLeave: e.paid ? h : 0 };
+}
+const payOf = c => { const r = +S.pay.rate; return r ? c.normal * r + c.otWeekday * r * S.pay.wdOT + c.otWeekend * r * S.pay.weOT + c.paidLeave * r : null; };
+function reportRange(from, to, assumeNormal = true) {
+  const rows = [], today = appToday(), T = { worked: 0, normal: 0, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0, days: 0, pay: 0 };
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    let e = S.worklog[d], auto = false;
+    if (!e && assumeNormal && d <= today && isContractDay(d)) { e = { type: 'work', start: '00:00', end: '00:00', auto: true }; auto = true; }
+    if (!e) continue;
+    const c = auto ? { worked: +S.pay.contracted, normal: +S.pay.contracted, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0 } : entryCalc(d, e);
+    const pay = payOf(c);
+    rows.push({ date: d, e, auto, c, pay });
+    for (const k of ['worked', 'normal', 'otWeekday', 'otWeekend', 'leave', 'paidLeave', 'absence']) T[k] += c[k];
+    if (c.worked > 0) T.days++;
+    T.pay += pay || 0;
+  }
+  return { rows, T };
+}
+function syncLogOverride(date, e) {
+  const o = S.overrides[date] || {};
+  if (o.shift && !o.fromLog) return; // the user's own one-off change wins
+  if (!e) { if (o.fromLog) delete S.overrides[date]; return; }
+  let shift;
+  if (e.type !== 'work') shift = 'holiday';
+  else if (dow(date) === 0 || dow(date) === 6) shift = mins(e.end) > mins('17:00') ? 'weekendOTlong' : 'weekendOT';
+  else shift = mins(e.start) < mins('14:00') ? 'weekdayOT' : 'standard';
+  S.overrides[date] = e.type === 'work' ? { shift, workStart: e.start, workEnd: e.end, fromLog: true } : { shift, fromLog: true };
+}
+const fmtH = h => `${round(h, 2)}h`;
+const fmtMoney = v => v == null ? '—' : '£' + v.toFixed(2);
+
 // ---------- calendar plan (consumed by calendar/Code.gs) ----------
 const CAL_CAT = { work: 'work', workout: 'workout', meal: 'meals', wake: 'sleep', sleep: 'sleep', projects: 'projects', mobility: 'routine', routine: 'routine', free: 'routine' };
 function localDT(date, t) { return `${mins(t) < S.settings.rollover * 60 ? addDays(date, 1) : date}T${t}:00`; }
@@ -244,6 +290,7 @@ function viewToday() {
   return `${dateNav()}
   <div class="chips"><label class="chip-select">${esc(info.shift.n)}<select data-c="dayshift" aria-label="Shift for this day">${Object.entries(SHIFTS).map(([k, s]) => opt(k, s.n, info.shiftKey)).join('')}</select></label>${work ? `<span class="chip">Work ${fmtTime(work.t)}–${fmtTime(work.end)}</span>` : ''}${info.override ? `<button class="chip warn" data-a="clearOverride" data-d="${d}">One-off change · undo</button>` : ''}</div>
   ${tomorrow.shiftKey.startsWith('weekendOT') && !info.shiftKey.startsWith('weekendOT') ? `<div class="banner">Early start tomorrow (${fmtTime(tomorrow.items.find(i => i.cat === 'wake')?.t || '05:00')}). Aim to be asleep by about ${fmtTime(info.shift.ot ? '22:00' : '21:30')}.</div>` : ''}
+  <div class="card slim"><div class="row between"><div><b>Hours</b><div class="muted small">${S.worklog[d] ? esc(logSummary(d)) : isContractDay(d) ? 'Normal shift assumed — log overtime or leave' : 'Nothing logged'}</div></div><button class="btn sm" data-a="logOpen">${S.worklog[d] ? 'Edit' : 'Log'}</button></div>${UI.logOpen ? viewLogForm(d) : ''}</div>
   ${nowM != null ? `<div class="card now"><div class="muted small">Now</div><div class="big">${cur ? esc(cur.a) : 'Before your day starts'}</div>${next ? `<div class="muted">Next: ${esc(next.a)} at ${fmtTime(next.t)}</div>` : ''}</div>` : ''}
   <div class="card"><div class="card-h"><h2>${esc(w.name)}</h2>${info.optional ? '<span class="tag">Optional</span>' : ''}</div>${wcard}</div>
   <div class="card"><div class="card-h"><h2>Nutrition</h2><button class="link" data-a="go" data-v="nutrition">Log food ›</button></div>
@@ -347,11 +394,60 @@ function viewProgress() {
   <div class="card"><h2>Progress photos</h2><p class="muted small">Not built yet. Planned to store photos only on this device and keep them out of backups unless you choose to include them. For now, keep them in a hidden album in Photos.</p></div>`;
 }
 
+function viewLogForm(d) {
+  const e = S.worklog[d] || {}, t = e.type || 'work', dt = defaultShiftTimes(d);
+  return `<form data-f="worklog" class="grid2 logform"><input type="hidden" name="date" value="${d}">
+    <label class="span2">Type<select name="type" data-c="logType">${Object.entries(LOG_TYPES).map(([k, v]) => opt(k, v, UI.logType || t)).join('')}</select></label>
+    ${(UI.logType || t) === 'work' ? `<label>Start<input type="time" name="start" value="${esc(e.start || dt.start)}" required></label><label>Finish<input type="time" name="end" value="${esc(e.end || dt.end)}" required></label>
+    <label class="span2">Unpaid break (minutes)<input inputmode="numeric" name="breakMins" value="${esc(e.breakMins ?? S.pay.breakMins)}"></label>`
+    : `<label>Hours<input inputmode="decimal" name="hours" value="${esc(e.hours ?? (isContractDay(d) ? S.pay.contracted : 0))}"></label><label class="check" style="align-self:end"><input type="checkbox" name="paid"${(e.paid ?? (UI.logType || t) !== 'absence') ? ' checked' : ''}> Paid</label>
+    ${(UI.logType || t) === 'absence' ? `<label class="span2">Reason<select name="reason">${ABS_REASONS.map(r => opt(r, r, e.reason)).join('')}</select></label>` : ''}`}
+    <input name="note" placeholder="Note (optional)" maxlength="80" class="span2" value="${esc(e.note || '')}">
+    <button class="btn primary${S.worklog[d] ? '' : ' span2'}">${S.worklog[d] ? 'Update' : 'Save'}</button>${S.worklog[d] ? `<button type="button" class="btn ghost danger" data-a="logDel" data-d="${d}">Remove</button>` : ''}</form>`;
+}
+function logSummary(d) {
+  const e = S.worklog[d]; if (!e) return '';
+  const c = entryCalc(d, e);
+  if (e.type === 'work') return `${fmtTime(e.start)}–${fmtTime(e.end)} · ${fmtH(c.worked)}${c.otWeekday + c.otWeekend ? ` (${fmtH(c.otWeekday + c.otWeekend)} overtime)` : ''}`;
+  return `${LOG_TYPES[e.type].split(' (')[0]}${e.reason ? ' — ' + e.reason : ''} · ${fmtH(e.hours ?? 0)} ${e.paid ? 'paid' : 'unpaid'}`;
+}
+function presetRange(k) {
+  const t = appToday(), [y, m] = t.split('-').map(Number), pad = n => String(n).padStart(2, '0');
+  const monthStart = (yy, mm) => `${yy}-${pad(mm)}-01`, monthEnd = (yy, mm) => addDays(mm === 12 ? `${yy + 1}-01-01` : `${yy}-${pad(mm + 1)}-01`, -1);
+  if (k === 'month') return [monthStart(y, m), monthEnd(y, m)];
+  if (k === 'lastmonth') { const yy = m === 1 ? y - 1 : y, mm = m === 1 ? 12 : m - 1; return [monthStart(yy, mm), monthEnd(yy, mm)]; }
+  if (k === 'week') { const mon = addDays(t, -((dow(t) + 6) % 7)); return [mon, addDays(mon, 6)]; }
+  if (k === 'lastweek') { const mon = addDays(t, -((dow(t) + 6) % 7) - 7); return [mon, addDays(mon, 6)]; }
+  return [UI.repFrom, UI.repTo];
+}
+function reportText(from, to, R) {
+  const T = R.T;
+  return `Hours & pay ${from} to ${to}\nDays worked: ${T.days}\nTotal worked: ${fmtH(T.worked)}\nNormal: ${fmtH(T.normal)}\nOvertime weekday: ${fmtH(T.otWeekday)}\nOvertime weekend: ${fmtH(T.otWeekend)}\nHoliday hours: ${fmtH(T.leave)} (paid ${fmtH(T.paidLeave)})\nAbsences: ${T.absence}\nEstimated gross pay: ${S.pay.rate ? fmtMoney(T.pay) : 'set your hourly rate'}\n\n` +
+    R.rows.map(r => `${r.date}  ${r.auto ? 'Normal shift (assumed)' : logSummary(r.date)}${r.pay != null ? '  ' + fmtMoney(r.pay) : ''}`).join('\n');
+}
+function viewHours() {
+  if (!UI.repFrom) [UI.repFrom, UI.repTo] = presetRange('month');
+  const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), T = R.T, logged = Object.keys(S.worklog).sort().reverse().slice(0, 8);
+  return `<div class="card" id="hours"><h2>Log hours, overtime or leave</h2><label>Date<input type="date" data-c="logDate" value="${UI.logDate || UI.date}"></label>${viewLogForm(UI.logDate || UI.date)}
+    ${logged.length ? `<h3>Recently logged</h3>${logged.map(d => `<button class="row between link left" data-a="logPick" data-d="${d}"><span>${esc(fmtDate(d, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span class="muted small">${esc(logSummary(d))}</span></button>`).join('')}` : ''}</div>
+  <div class="card"><h2>Hours & pay report</h2>
+    <div class="btnrow">${[['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month']].map(([k, l]) => `<button class="btn sm${UI.repPreset === k ? ' primary' : ''}" data-a="repPreset" data-k="${k}">${l}</button>`).join('')}</div>
+    <div class="grid2" style="margin-top:8px"><label>From<input type="date" data-c="repFrom" value="${UI.repFrom}"></label><label>To<input type="date" data-c="repTo" value="${UI.repTo}"></label></div>
+    <div class="stats"><div><span class="muted small">Total worked</span><b>${fmtH(T.worked)}</b></div><div><span class="muted small">Overtime</span><b>${fmtH(T.otWeekday + T.otWeekend)}</b></div><div><span class="muted small">Est. gross pay</span><b>${S.pay.rate ? fmtMoney(T.pay) : '—'}</b></div></div>
+    <div class="small"><div class="row between"><span>Days worked</span><b>${T.days}</b></div><div class="row between"><span>Normal hours</span><b>${fmtH(T.normal)}</b></div><div class="row between"><span>Overtime — weekdays${S.pay.wdOT != 1 ? ' (×' + S.pay.wdOT + ')' : ''}</span><b>${fmtH(T.otWeekday)}</b></div><div class="row between"><span>Overtime — weekends${S.pay.weOT != 1 ? ' (×' + S.pay.weOT + ')' : ''}</span><b>${fmtH(T.otWeekend)}</b></div><div class="row between"><span>Holiday hours (paid)</span><b>${fmtH(T.leave)} (${fmtH(T.paidLeave)})</b></div><div class="row between"><span>Absences</span><b>${T.absence}</b></div></div>
+    ${S.pay.rate ? '' : `<p class="small banner">Add your hourly rate in Settings → Pay to see pay.</p>`}
+    <label class="check small" style="margin-top:8px"><input type="checkbox" data-c="assumeNormal"${S.pay.assumeNormal !== false ? ' checked' : ''}> Count unlogged weekdays (up to today) as normal ${fmtH(S.pay.contracted)} shifts</label>
+    <details><summary class="small">Day by day (${R.rows.length})</summary>${R.rows.map(r => `<div class="row between small"><span>${esc(fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span class="muted">${r.auto ? 'Normal shift (assumed)' : esc(logSummary(r.date))}${r.pay != null ? ' · ' + fmtMoney(r.pay) : ''}</span></div>`).join('') || '<p class="muted small">Nothing in this period.</p>'}</details>
+    <div class="btnrow"><button class="btn sm" data-a="repCopy">Copy summary</button><button class="btn sm" data-a="repCsv">Download CSV</button></div>
+    <p class="muted small">Estimate only: gross pay before tax, National Insurance and pension. Check against your payslip; agency rates and rules vary.</p></div>`;
+}
+
 function viewSchedule() {
   const rk = UI.routineEdit, R = S.routines[rk];
   const ovs = Object.entries(S.overrides).filter(([d]) => d >= addDays(appToday(), -7)).sort();
   const plan = UI.showPlan ? buildPlan() : null;
   return `<h1>Schedule</h1>
+  ${viewHours()}
   <div class="card"><h2>Weekly pattern</h2><p class="muted small">Your usual week. One-off changes go below and don’t alter this.</p>
     ${DAYS.map(dd => `<div class="row between"><b class="dn">${DNAME[dd]}</b><select data-c="weekShift" data-d="${dd}">${Object.entries(SHIFTS).filter(([k]) => k !== 'holiday').map(([k, s]) => opt(k, s.n, S.week[dd])).join('')}</select></div>`).join('')}
     <p class="muted small">Training per weekday is set in Train → Edit programme.</p></div>
@@ -384,6 +480,12 @@ function viewSettings() {
     <label class="check"><input type="checkbox" data-c="setSound"${s.sound ? ' checked' : ''}> Beep when rest ends (only while the app is open)</label></div>
   <div class="card"><h2>Daily targets</h2><p class="muted small">Provisional estimates, not clinical requirements. Review after two weeks of real weight and food data.</p><div class="grid2">
     ${[['kcal', 'Calories'], ['p', 'Protein g'], ['c', 'Carbs g'], ['f', 'Fat g'], ['water', 'Water ml'], ['steps', 'Steps'], ['sleep', 'Sleep hours']].map(([k, l]) => `<label>${l}<input inputmode="decimal" data-c="target" data-k="${k}" value="${T[k]}"></label>`).join('')}</div></div>
+  <div class="card"><h2>Pay</h2><p class="muted small">Used only for the hours report. Stays on this device.</p><div class="grid2">
+    <label>Hourly rate (£)<input inputmode="decimal" data-c="pay" data-k="rate" value="${esc(S.pay.rate ?? '')}" placeholder="e.g. 12.50"></label>
+    <label>Contracted hours/day<input inputmode="decimal" data-c="pay" data-k="contracted" value="${esc(S.pay.contracted)}"></label>
+    <label>Weekday overtime rate<select data-c="pay" data-k="wdOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.wdOT)).join('')}</select></label>
+    <label>Weekend overtime rate<select data-c="pay" data-k="weOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.weOT)).join('')}</select></label>
+    <label class="span2">Default unpaid break when you log a shift (minutes)<input inputmode="numeric" data-c="pay" data-k="breakMins" value="${esc(S.pay.breakMins)}"></label></div></div>
   <div class="card"><h2>Habits</h2>${S.habits.map((h, i) => `<div class="row between"><input data-c="habitName" data-i="${i}" value="${esc(h.n)}" maxlength="50"><button class="link danger" data-a="habitDel" data-i="${i}" aria-label="Remove habit">✕</button></div>`).join('')}
     <form data-f="habitAdd" class="row"><input name="n" placeholder="New habit" maxlength="50" required><button class="btn sm">Add</button></form></div>
   <div class="card"><h2>Your data</h2>
@@ -420,12 +522,13 @@ function setOverride(date, patch) {
   Object.keys(cur).forEach(k => { if (cur[k] === '' || cur[k] == null) delete cur[k]; });
   if (Object.keys(cur).length) S.overrides[date] = cur; else delete S.overrides[date];
 }
-function download(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+function download(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: name.endsWith('.csv') ? 'text/csv' : 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 function validateImport(o) {
   if (!o || typeof o !== 'object' || o.version !== 1 || !o.settings || !Array.isArray(o.sessions)) throw new Error('Not a Daily Discipline backup');
   const merged = deepMerge(DEFAULT_STATE(), o);
   if (!Array.isArray(merged.weights) || !Array.isArray(merged.habits)) throw new Error('Backup is damaged');
   merged.weights = merged.weights.filter(w => isDate(w.date) && Number.isFinite(+w.kg)).map(w => ({ date: w.date, kg: +w.kg }));
+  merged.worklog = Object.fromEntries(Object.entries(merged.worklog || {}).filter(([d, e]) => isDate(d) && e && LOG_TYPES[e.type] && (e.type !== 'work' || (isTime(e.start) && isTime(e.end)))));
   for (const rt of Object.values(merged.routines)) rt.items = (rt.items || []).filter(i => isTime(i.t) && typeof i.a === 'string');
   return merged;
 }
@@ -464,6 +567,14 @@ const ACTIONS = {
   delWeight: b => { S.weights = S.weights.filter(w => w.date !== b.dataset.d); save(); rerender(); },
   rDel: b => { const R = S.routines[UI.routineEdit]; R.items = R.items.filter(i => i.id !== b.dataset.id); save(); rerender(); },
   rReset: () => { if (confirm('Reset this routine to its default times?')) { S.routines[UI.routineEdit] = JSON.parse(JSON.stringify(ROUTINES[UI.routineEdit])); save(); rerender(); } },
+  logOpen: () => { UI.logOpen = !UI.logOpen; UI.logType = null; rerender(); },
+  logPick: b => { UI.logDate = b.dataset.d; UI.logType = null; rerender(); },
+  logDel: b => { const d = b.dataset.d; delete S.worklog[d]; syncLogOverride(d, null); UI.logType = null; save(); toast('Entry removed.'); rerender(); },
+  repPreset: b => { UI.repPreset = b.dataset.k; [UI.repFrom, UI.repTo] = presetRange(b.dataset.k); rerender(); },
+  repCopy: async () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), txt = reportText(UI.repFrom, UI.repTo, R); try { await navigator.clipboard.writeText(txt); toast('Summary copied.'); } catch { toast('Copy not available here.'); } },
+  repCsv: () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Date', 'Type', 'Start', 'Finish', 'Worked h', 'Normal h', 'OT weekday h', 'OT weekend h', 'Leave h', 'Paid', 'Reason', 'Note', 'Est. pay £'].join(',')].concat(R.rows.map(r => [r.date, r.auto ? 'Normal (assumed)' : LOG_TYPES[r.e.type], r.auto ? '' : r.e.start || '', r.auto ? '' : r.e.end || '', round(r.c.worked, 2), round(r.c.normal, 2), round(r.c.otWeekday, 2), round(r.c.otWeekend, 2), round(r.c.leave, 2), r.e.paid ? 'yes' : '', r.e.reason || '', r.e.note || '', r.pay != null ? r.pay.toFixed(2) : ''].map(q).join(',')));
+    download(`hours-${UI.repFrom}-to-${UI.repTo}.csv`, lines.join('\n')); },
   plan: () => { UI.showPlan = !UI.showPlan; rerender(); },
   copyPlan: async () => { const txt = JSON.stringify(buildPlan()); try { await navigator.clipboard.writeText(txt); toast('Plan copied. Paste it into Plan.gs in the sync script.'); } catch { download('daily-discipline-calendar-plan.json', txt); toast('Clipboard unavailable — plan downloaded instead.'); } },
   habitDel: b => { S.habits.splice(+b.dataset.i, 1); save(); rerender(); },
@@ -493,6 +604,12 @@ const CHANGES = {
   rTime: el => { if (!isTime(el.value)) return; S.routines[UI.routineEdit].items.find(i => i.id === el.dataset.id).t = el.value; save(); rerender(); },
   rEnd: el => { if (!isTime(el.value)) return; S.routines[UI.routineEdit].items.find(i => i.id === el.dataset.id).end = el.value; save(); },
   rLabel: el => { const v = el.value.trim().slice(0, 60); if (v) { S.routines[UI.routineEdit].items.find(i => i.id === el.dataset.id).a = v; save(); } },
+  logType: el => { UI.logType = el.value; rerender(); },
+  logDate: el => { if (isDate(el.value)) { UI.logDate = el.value; UI.logType = null; rerender(); } },
+  repFrom: el => { if (isDate(el.value)) { UI.repFrom = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repTo = UI.repFrom; rerender(); } },
+  repTo: el => { if (isDate(el.value)) { UI.repTo = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repFrom = UI.repTo; rerender(); } },
+  assumeNormal: el => { S.pay.assumeNormal = el.checked; save(); rerender(); },
+  pay: el => { const k = el.dataset.k; if (k === 'rate' && el.value.trim() === '') { S.pay.rate = null; save(); return; } const v = num(el.value, 0, k === 'breakMins' ? 240 : 1000); if (v == null) return toast('Please enter a number.'); S.pay[k] = v; save(); },
   calCat: el => { S.cal.cats[el.dataset.k] = el.checked; save(); rerender(); },
   calRemind: el => { S.cal.remind[el.dataset.k] = el.checked; save(); rerender(); },
   calDays: el => { S.cal.days = +el.value; save(); rerender(); },
@@ -540,6 +657,20 @@ const FORMS = {
     setOverride(to, { workout: info.workoutKey }); setOverride(UI.date, { workout: 'rest' }); UI.resched = false;
     save(); toast(`Moved to ${fmtDate(to, { weekday: 'short', day: 'numeric', month: 'short' })}. Only these two days changed.`); rerender();
   },
+  worklog: fd => {
+    const d = fd.get('date'), type = fd.get('type'); if (!isDate(d) || !LOG_TYPES[type]) return;
+    const e = { type, note: (fd.get('note') || '').trim().slice(0, 80) };
+    if (type === 'work') {
+      e.start = fd.get('start'); e.end = fd.get('end'); if (!isTime(e.start) || !isTime(e.end)) return toast('Enter start and finish times.');
+      e.breakMins = num(fd.get('breakMins'), 0, 240) ?? 0;
+      if (spanHours(e.start, e.end) * 60 - e.breakMins <= 0) return toast('Break is longer than the shift.');
+    } else {
+      e.hours = num(fd.get('hours'), 0, 24) ?? 0; e.paid = !!fd.get('paid');
+      if (type === 'absence') e.reason = ABS_REASONS.includes(fd.get('reason')) ? fd.get('reason') : 'Other';
+    }
+    S.worklog[d] = e; syncLogOverride(d, e); UI.logOpen = false; UI.logType = null; save();
+    toast(`Saved: ${logSummary(d)}`); rerender();
+  },
   rAdd: fd => { const t = fd.get('t'), a = fd.get('a').trim().slice(0, 60); if (!isTime(t) || !a) return; S.routines[UI.routineEdit].items.push({ id: uid(), t, a, cat: 'routine' }); save(); rerender(); },
   customEx: fd => { const n = fd.get('n').trim().slice(0, 40); if (!n) return; const id = 'c_' + uid(); S.customExercises[id] = { n, u: fd.get('u') === 'sec' ? 'sec' : 'reps', cue: fd.get('cue').trim().slice(0, 300), load: true }; save(); toast(`Added ${n}.`); rerender(); },
   habitAdd: fd => { const n = fd.get('n').trim().slice(0, 50); if (n) { S.habits.push({ id: uid(), n }); save(); rerender(); } },
@@ -579,5 +710,5 @@ function boot() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.DD = { appToday, dayInfo, buildPlan, addDays, londonNow, get state() { return S; } }; // exposed for testing
+window.DD = { appToday, dayInfo, buildPlan, addDays, londonNow, reportRange, get state() { return S; } }; // exposed for testing
 document.addEventListener('DOMContentLoaded', boot);

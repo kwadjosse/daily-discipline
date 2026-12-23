@@ -100,3 +100,4 @@ details { border-top: 1px solid var(--line); padding: 10px 0; } details summary 
 #toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 58px); transform: translate(-50%, -12px); opacity: 0; pointer-events: none; z-index: 20; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; transition: .25s; max-width: 90vw; text-align: center; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.card.slim{padding:10px 16px}.logform{margin-top:8px}

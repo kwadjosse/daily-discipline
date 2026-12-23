@@ -1,6 +1,17 @@
 # Daily Discipline — Project Record
 
-Last updated: 2026-12-18 (session 1)
+Last updated: 2026-12-23 (session 2)
+
+## Session 2 (2026-12-23): hours, overtime, leave and pay
+- Added a work log: worked shifts (start, finish, break), absences with reason, personal holidays and work holidays, each with paid or unpaid hours.
+- Weekday hours over the contracted amount (default 8) count as weekday overtime; weekend hours count as weekend overtime.
+- Added a report for any date range (presets: week, last week, month, last month), with copy-summary and CSV export.
+- Unlogged contracted weekdays up to today are assumed to be normal shifts (can be switched off).
+- Logging a day updates that day's routine; the user's own one-off changes are never overwritten.
+- Pay settings: hourly rate, weekday and weekend overtime multipliers, default break, contracted hours.
+- Tests: tests/test_hours.py 17/17, including December totals checked against a hand calculation (133h worked, 13h overtime, £1,770 at £12/h with ×1.5 overtime). Existing suites still pass (44/44, 16/16).
+- Pending from user: hourly rate, overtime rates, unpaid break length. Calendar preview is still waiting for permission approval and the Christmas/New Year shift answer.
+
 
 ## 1. Status at a glance
 
@@ -11,7 +22,7 @@ Last updated: 2026-12-18 (session 1)
 | 3 Nutrition and progress (food log, weight, measurements, strength, charts, export/import) | Built and tested; progress photos **not built** |
 | 4 Calendar integration | Sync script written and tested against a simulated Calendar API. **Not run against your Google account.** No calendar or events created. |
 | 5 Testing | Automated tests pass (see section 5). Tests that need your iPhone and Safari are still outstanding. |
-| 6 Deployment | **Live** at https://kwadjosse.github.io/daily-discipline/ (approved 2026-12-18) |
+| 6 Deployment | **Waiting for your approval.** Nothing has been published publicly. Private preview only. |
 
 ## 2. Architecture decisions
 
@@ -90,8 +101,8 @@ Not yet verified: the real Google Apps Script runtime with the `calendar.app.cre
 
 | # | Approval | Status |
 |---|---|---|
-| A1 (approved: GitHub Pages) | Hosting choice: GitHub Pages (code in a new **public** repo, no personal data) vs Cloudflare Pages (private repo; needs a free Cloudflare account you create) | Pending |
-| A2 | Publish the app at the chosen URL | Approved and done 2026-12-18 |
+| A1 | Hosting choice: GitHub Pages (code in a new **public** repo, no personal data) vs Cloudflare Pages (private repo; needs a free Cloudflare account you create) | Pending |
+| A2 | Publish the app at the chosen URL | Pending |
 | A3 | Run the calendar preview in your Google account, then apply the first sync | Pending (shows preview first) |
 | A4 | Review the proposed weekend-overtime and day-off routines | Pending |
 
@@ -112,8 +123,4 @@ Not yet verified: the real Google Apps Script runtime with the `calendar.app.cre
 
 ## 10. Deployment details
 
-- Repo: https://github.com/kwadjosse/daily-discipline (public, code only)
-- Live app: https://kwadjosse.github.io/daily-discipline/
-- Deploys automatically on every push to main via `.github/workflows/pages.yml`. Only the 10 app files are published, not tests or docs.
-- Verified 2026-12-18 in desktop Chrome: loads over HTTPS, offline worker active, manifest and icons served, no console errors, test files not served.
-- To release an update: bump `CACHE` in sw.js, push to main.
+None yet. Private preview (only you can open it): https://claude.ai/artifact/1r1viQV34ByGNgBMoLL8cY. In that preview, pop-up confirmations, backup download, offline mode and Add to Home Screen are blocked by the preview frame, and data may not persist. It is for looking at the app, not for daily use.

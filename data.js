@@ -218,6 +218,8 @@ const DEFAULT_STATE = () => ({
   sleep: {},                // date -> hours
   weights: [],              // {date, kg}
   measures: [],             // {date, waist, chest, arm, thigh, hips}
+  worklog: {},              // date -> { type, start, end, breakMins, hours, paid, reason, note }
+  pay: { rate: null, wdOT: 1, weOT: 1, breakMins: 0, contracted: 8, leaveHours: 8 },
   cal: {
     cats: { work: true, workout: true, meals: false, sleep: true, projects: true, routine: false },
     remind: { work: true, workout: true, meals: false, sleep: false, projects: false, routine: false },

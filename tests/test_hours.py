@@ -1,0 +1,87 @@
+"""Tests for hours, overtime, leave and pay report. Run: python3 tests/test_hours.py"""
+import subprocess, sys, time, pathlib, json
+from playwright.sync_api import sync_playwright
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+URL = 'http://localhost:8767/index.html'
+res = []
+def check(n, c, d=''):
+    res.append(bool(c)); print(('PASS ' if c else 'FAIL ') + n + (f' — {d}' if d else ''))
+
+srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8767', '-d', str(ROOT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+try:
+    with sync_playwright() as p:
+        b = p.chromium.launch(); dev = dict(p.devices['iPhone 13']); dev.pop('default_browser_type', None)
+        ctx = b.new_context(**dev, timezone_id='Europe/London'); pg = ctx.new_page(); errs = []
+        pg.on('pageerror', lambda e: errs.append(str(e)))
+        pg.clock.install(time='2026-12-23T09:40:00Z'); pg.goto(URL)
+
+        def log(date, typ, **f):
+            pg.click('nav button[data-v="schedule"]')
+            pg.fill('input[data-c="logDate"]', date); pg.dispatch_event('input[data-c="logDate"]', 'change')
+            pg.select_option('form[data-f="worklog"] select[name="type"]', typ)
+            for k, v in f.items():
+                sel = f'form[data-f="worklog"] [name="{k}"]'
+                if isinstance(v, bool): (pg.check if v else pg.uncheck)(sel)
+                elif k == 'reason': pg.select_option(sel, v)
+                else: pg.fill(sel, str(v))
+            pg.click('form[data-f="worklog"] button.primary')
+
+        # Settings: pay
+        pg.click('#settingsBtn')
+        pg.fill('input[data-k="rate"]', '12'); pg.dispatch_event('input[data-k="rate"]', 'change')
+        pg.select_option('select[data-k="wdOT"]', '1.5'); pg.select_option('select[data-k="weOT"]', '1.5')
+        check('Pay settings saved', pg.evaluate('DD.state.pay.rate') == 12 and pg.evaluate('DD.state.pay.wdOT') == 1.5)
+
+        log('2026-12-21', 'work', start='10:00', end='22:00', breakMins=30)       # Mon weekday overtime
+        log('2026-12-19', 'work', start='06:00', end='16:00', breakMins=30)       # Sat weekend overtime
+        log('2026-12-22', 'personal', hours=8, paid=True)                         # Tue personal holiday
+        log('2026-12-18', 'absence', hours=8, paid=False, reason='Sick')          # Fri sick
+        wl = pg.evaluate('DD.state.worklog')
+        check('Four entries logged', len(wl) == 4, json.dumps(wl)[:200])
+        check('Weekday overtime split 8h normal + 3.5h OT', pg.evaluate("(()=>{const r=DD.reportRange('2026-12-21','2026-12-21');return [r.T.normal,r.T.otWeekday,r.T.worked]})()") == [8, 3.5, 11.5])
+        check('Weekend shift all overtime (9.5h)', pg.evaluate("DD.reportRange('2026-12-19','2026-12-19').T.otWeekend") == 9.5)
+        ov = pg.evaluate("[DD.dayInfo('2026-12-21').shiftKey, DD.dayInfo('2026-12-19').shiftKey, DD.dayInfo('2026-12-22').shiftKey, DD.dayInfo('2026-12-18').shiftKey]")
+        check('Routine adapts: OT, weekend OT, holiday, holiday', ov == ['weekdayOT', 'weekendOT', 'holiday', 'holiday'], str(ov))
+        check('Weekly pattern untouched', pg.evaluate('DD.state.week[1]') == 'standard')
+
+        # December report (1–31, unlogged weekdays up to today assumed normal)
+        pg.click('button[data-a="repPreset"][data-k="month"]')
+        T = pg.evaluate("DD.reportRange('2026-12-01','2026-12-31').T")
+        exp = {'worked': 133, 'normal': 120, 'otWeekday': 3.5, 'otWeekend': 9.5, 'leave': 8, 'paidLeave': 8, 'absence': 1, 'days': 16, 'pay': 1770}
+        check('December totals match hand calculation', all(abs(T[k] - v) < 1e-9 for k, v in exp.items()), json.dumps(T))
+        shown = pg.inner_text('#hours + .card')
+        check('Report shows 133h, 13h overtime, £1770.00', '133h' in shown and '13h' in shown and '£1770.00' in shown)
+        check('Future weekdays not assumed', pg.evaluate("DD.reportRange('2026-12-24','2026-12-31').T.worked") == 0)
+        pg.uncheck('input[data-c="assumeNormal"]')
+        check('Turning off assumption counts only logged days', pg.evaluate("DD.state.pay.assumeNormal") is False and '21h' in pg.inner_text('#hours + .card'))
+        pg.check('input[data-c="assumeNormal"]')
+
+        # Own one-off change is not overwritten; removing a log clears only log-made changes
+        pg.evaluate("DD.state.overrides['2026-12-28']={shift:'off',note:'mine'}")
+        log('2026-12-28', 'work', start='10:00', end='22:00', breakMins=0)
+        check("User's own one-off change kept", pg.evaluate("DD.state.overrides['2026-12-28'].note") == 'mine')
+        pg.click('button[data-a="logPick"][data-d="2026-12-21"]'); pg.click('button[data-a="logDel"]')
+        check('Removing log restores usual day', pg.evaluate("DD.dayInfo('2026-12-21').shiftKey") == 'standard' and '2026-12-21' not in pg.evaluate('DD.state.worklog'))
+
+        # Today quick log
+        pg.click('nav button[data-v="today"]'); pg.click('button[data-a="logOpen"]')
+        pg.click('form[data-f="worklog"] button.primary')
+        check('Quick log from Today uses planned shift times', pg.evaluate("DD.state.worklog['2026-12-23']") == {'type': 'work', 'note': '', 'start': '14:00', 'end': '22:00', 'breakMins': 0})
+
+        # Validation and persistence
+        log('2026-12-24', 'work', start='10:00', end='10:30', breakMins=60)
+        check('Break longer than shift rejected', '2026-12-24' not in pg.evaluate('DD.state.worklog'))
+        pg.reload()
+        check('Entries persist after reload', len(pg.evaluate('DD.state.worklog')) == 5)
+        pg.click('nav button[data-v="schedule"]')
+        with pg.expect_download() as dl: pg.click('button[data-a="repCsv"]')
+        csv = open(dl.value.path()).read().splitlines()
+        n=pg.evaluate("DD.reportRange('2026-12-01','2026-12-31').rows.length"); check('CSV export has header + one row per day', csv[0].startswith('Date,') and len(csv) == 1 + n, f'{len(csv)} lines vs {n} rows')
+        pg.screenshot(path=str(ROOT / 'tests' / 'out' / 'hours.png'), full_page=True)
+        check('No JS errors', not errs, '; '.join(errs[:2]))
+        b.close()
+finally:
+    srv.terminate()
+print(f'\n{sum(res)}/{len(res)} hours checks passed'); sys.exit(0 if all(res) else 1)
