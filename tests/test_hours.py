@@ -32,6 +32,9 @@ try:
         pg.click('#settingsBtn')
         pg.fill('input[data-k="rate"]', '12'); pg.dispatch_event('input[data-k="rate"]', 'change')
         pg.select_option('select[data-k="wdOT"]', '1.5'); pg.select_option('select[data-k="weOT"]', '1.5')
+        check('New defaults: 7.5h day, 30 min break', pg.evaluate('[DD.state.pay.contracted, DD.state.pay.breakMins]') == [7.5, 30])
+        pg.fill('input[data-k="contracted"]', '8'); pg.dispatch_event('input[data-k="contracted"]', 'change')
+        pg.fill('input[data-k="jobStart"]', '2026-11-30'); pg.dispatch_event('input[data-k="jobStart"]', 'change')
         check('Pay settings saved', pg.evaluate('DD.state.pay.rate') == 12 and pg.evaluate('DD.state.pay.wdOT') == 1.5)
 
         log('2026-12-21', 'work', start='10:00', end='22:00', breakMins=30)       # Mon weekday overtime
@@ -49,15 +52,18 @@ try:
         # December report (1–31, unlogged weekdays up to today assumed normal)
         pg.click('button[data-a="repPreset"][data-k="month"]')
         T = pg.evaluate("DD.reportRange('2026-12-01','2026-12-31').T")
-        exp = {'worked': 133, 'normal': 120, 'otWeekday': 3.5, 'otWeekend': 9.5, 'leave': 8, 'paidLeave': 8, 'absence': 1, 'days': 16, 'pay': 1770}
+        exp = {'worked': 133, 'normal': 120, 'otWeekday': 3.5, 'otWeekend': 9.5, 'leave': 24, 'paidLeave': 24, 'absence': 1, 'days': 16, 'pay': 1962}
         check('December totals match hand calculation', all(abs(T[k] - v) < 1e-9 for k, v in exp.items()), json.dumps(T))
         shown = pg.inner_text('#hours + .card')
-        check('Report shows 133h, 13h overtime, £1770.00', '133h' in shown and '13h' in shown and '£1770.00' in shown)
+        check('Report shows 133h, 13h overtime, £1962.00 (incl. 2 paid bank holidays)', '133h' in shown and '13h' in shown and '£1962.00' in shown)
         check('Future weekdays not assumed', pg.evaluate("DD.reportRange('2026-12-24','2026-12-31').T.worked") == 0)
         pg.uncheck('input[data-c="assumeNormal"]')
         check('Turning off assumption counts only logged days', pg.evaluate("DD.state.pay.assumeNormal") is False and '21h' in pg.inner_text('#hours + .card'))
         pg.check('input[data-c="assumeNormal"]')
 
+        check('Christmas Day is a day off in the routine', pg.evaluate("DD.dayInfo('2026-12-25').shiftKey") == 'holiday')
+        H = pg.evaluate('DD.holidayBalance()')
+        check('Holiday allowance: 10 days pro rata, 1 taken, 5 bank holidays to come, 4 left', [H['entitlement'], H['taken'], H['booked'], H['left']] == [10, 1, 5, 4], json.dumps(H))
         # Own one-off change is not overwritten; removing a log clears only log-made changes
         pg.evaluate("DD.state.overrides['2026-12-28']={shift:'off',note:'mine'}")
         log('2026-12-28', 'work', start='10:00', end='22:00', breakMins=0)
@@ -68,7 +74,7 @@ try:
         # Today quick log
         pg.click('nav button[data-v="today"]'); pg.click('button[data-a="logOpen"]')
         pg.click('form[data-f="worklog"] button.primary')
-        check('Quick log from Today uses planned shift times', pg.evaluate("DD.state.worklog['2026-12-23']") == {'type': 'work', 'note': '', 'start': '14:00', 'end': '22:00', 'breakMins': 0})
+        check('Quick log from Today uses planned shift times', pg.evaluate("DD.state.worklog['2026-12-23']") == {'type': 'work', 'note': '', 'start': '14:00', 'end': '22:00', 'breakMins': 30})
 
         # Validation and persistence
         log('2026-12-24', 'work', start='10:00', end='10:30', breakMins=60)

@@ -51,6 +51,10 @@ function load() {
   try { raw = JSON.parse(localStorage.getItem(KEY)); } catch (e) { raw = null; }
   S = deepMerge(DEFAULT_STATE(), raw || {});
   if (!S.settings.startDate) { S.settings.startDate = appToday(); save(); }
+  if (!S.migrations.payDefaults2) { // older installs had 8h / no break defaults; move untouched values to the 7.5h + 30 min standard
+    if (S.pay.contracted === 8 && S.pay.breakMins === 0) { S.pay.contracted = 7.5; S.pay.breakMins = 30; S.pay.leaveHours = 7.5; }
+    S.migrations.payDefaults2 = true; save();
+  }
 }
 let saveFailed = false;
 function save() {
@@ -68,8 +72,10 @@ function template(key) {
   return prog().templates[key] || S.programmes.home.templates[key] || null;
 }
 
+const bankHol = date => S.pay.bankHols !== false && BANK_HOLIDAYS[date] && dow(date) >= 1 && dow(date) <= 5 ? BANK_HOLIDAYS[date] : null;
 function dayInfo(date) {
-  const o = S.overrides[date] || {};
+  const o = { ...(S.overrides[date] || {}) };
+  if (!o.shift && !S.worklog[date] && bankHol(date) && (S.week[dow(date)] === 'standard')) o.shift = 'holiday';
   const shiftKey = o.shift || S.week[dow(date)] || 'off';
   const shift = SHIFTS[shiftKey] || SHIFTS.off;
   const routine = S.routines[shift.routine] || S.routines.off;
@@ -193,11 +199,13 @@ function reportRange(from, to, assumeNormal = true) {
   const rows = [], today = appToday(), T = { worked: 0, normal: 0, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0, days: 0, pay: 0 };
   for (let d = from; d <= to; d = addDays(d, 1)) {
     let e = S.worklog[d], auto = false;
-    if (!e && assumeNormal && d <= today && isContractDay(d)) { e = { type: 'work', start: '00:00', end: '00:00', auto: true }; auto = true; }
+    let bh = false;
+    if (!e && bankHol(d) && S.week[dow(d)] === 'standard') { e = { type: 'workhol', hours: +S.pay.contracted, paid: true, note: bankHol(d), auto: true }; bh = true; }
+    else if (!e && assumeNormal && d <= today && isContractDay(d)) { e = { type: 'work', start: '00:00', end: '00:00', auto: true }; auto = true; }
     if (!e) continue;
-    const c = auto ? { worked: +S.pay.contracted, normal: +S.pay.contracted, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0 } : entryCalc(d, e);
+    const c = auto ? { worked: +S.pay.contracted, normal: +S.pay.contracted, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0 } : bh ? { worked: 0, normal: 0, otWeekday: 0, otWeekend: 0, leave: +S.pay.contracted, paidLeave: +S.pay.contracted, absence: 0 } : entryCalc(d, e);
     const pay = payOf(c);
-    rows.push({ date: d, e, auto, c, pay });
+    rows.push({ date: d, e, auto, bh, c, pay });
     for (const k of ['worked', 'normal', 'otWeekday', 'otWeekend', 'leave', 'paidLeave', 'absence']) T[k] += c[k];
     if (c.worked > 0) T.days++;
     T.pay += pay || 0;
@@ -213,6 +221,26 @@ function syncLogOverride(date, e) {
   else if (dow(date) === 0 || dow(date) === 6) shift = mins(e.end) > mins('17:00') ? 'weekendOTlong' : 'weekendOT';
   else shift = mins(e.start) < mins('14:00') ? 'weekdayOT' : 'standard';
   S.overrides[date] = e.type === 'work' ? { shift, workStart: e.start, workEnd: e.end, fromLog: true } : { shift, fromLog: true };
+}
+function holidayYear(ref = appToday()) {
+  const [m, d] = (S.pay.holidayYearStart || '04-01').split('-'), y = +ref.slice(0, 4);
+  let start = `${y}-${m}-${d}`; if (start > ref) start = `${y - 1}-${m}-${d}`;
+  const end = addDays(`${+start.slice(0, 4) + 1}-${m}-${d}`, -1);
+  return [start, end];
+}
+function holidayBalance(ref = appToday()) {
+  const [ys, ye] = holidayYear(ref), full = +S.pay.holidayDays || 0, js = S.pay.jobStart;
+  const from = js && js > ys ? js : ys, yearDays = daysBetween(ys, ye) + 1;
+  const entitlement = js && js > ys ? Math.round(full * (daysBetween(from, ye) + 1) / yearDays * 2) / 2 : full;
+  const perDay = +S.pay.contracted || 7.5; let taken = 0, booked = 0, bank = 0;
+  for (let d = from; d <= ye; d = addDays(d, 1)) {
+    const e = S.worklog[d];
+    let days = 0;
+    if (e && (e.type === 'personal' || e.type === 'workhol') && e.paid) days = (+e.hours || 0) / perDay;
+    else if (!e && bankHol(d) && S.week[dow(d)] === 'standard') { days = 1; bank++; }
+    if (d <= ref) taken += days; else booked += days;
+  }
+  return { ys, ye, entitlement, taken: round(taken, 1), booked: round(booked, 1), left: round(entitlement - taken - booked, 1), bank, prorata: !!(js && js > ys) };
 }
 const fmtH = h => `${round(h, 2)}h`;
 const fmtMoney = v => v == null ? '—' : '£' + v.toFixed(2);
@@ -290,7 +318,8 @@ function viewToday() {
   return `${dateNav()}
   <div class="chips"><label class="chip-select">${esc(info.shift.n)}<select data-c="dayshift" aria-label="Shift for this day">${Object.entries(SHIFTS).map(([k, s]) => opt(k, s.n, info.shiftKey)).join('')}</select></label>${work ? `<span class="chip">Work ${fmtTime(work.t)}–${fmtTime(work.end)}</span>` : ''}${info.override ? `<button class="chip warn" data-a="clearOverride" data-d="${d}">One-off change · undo</button>` : ''}</div>
   ${tomorrow.shiftKey.startsWith('weekendOT') && !info.shiftKey.startsWith('weekendOT') ? `<div class="banner">Early start tomorrow (${fmtTime(tomorrow.items.find(i => i.cat === 'wake')?.t || '05:00')}). Aim to be asleep by about ${fmtTime(info.shift.ot ? '22:00' : '21:30')}.</div>` : ''}
-  <div class="card slim"><div class="row between"><div><b>Hours</b><div class="muted small">${S.worklog[d] ? esc(logSummary(d)) : isContractDay(d) ? 'Normal shift assumed — log overtime or leave' : 'Nothing logged'}</div></div><button class="btn sm" data-a="logOpen">${S.worklog[d] ? 'Edit' : 'Log'}</button></div>${UI.logOpen ? viewLogForm(d) : ''}</div>
+  ${bankHol(d) && !S.worklog[d] ? `<div class="banner">${esc(bankHol(d))}: bank holiday, counted as a paid day off. Working it? Log your hours.</div>` : ''}
+  <div class="card slim"><div class="row between"><div><b>Hours</b><div class="muted small">${S.worklog[d] ? esc(logSummary(d)) : bankHol(d) ? 'Bank holiday (paid)' : isContractDay(d) ? 'Normal shift assumed — log overtime or leave' : 'Nothing logged'}</div></div><button class="btn sm" data-a="logOpen">${S.worklog[d] ? 'Edit' : 'Log'}</button></div>${UI.logOpen ? viewLogForm(d) : ''}</div>
   ${nowM != null ? `<div class="card now"><div class="muted small">Now</div><div class="big">${cur ? esc(cur.a) : 'Before your day starts'}</div>${next ? `<div class="muted">Next: ${esc(next.a)} at ${fmtTime(next.t)}</div>` : ''}</div>` : ''}
   <div class="card"><div class="card-h"><h2>${esc(w.name)}</h2>${info.optional ? '<span class="tag">Optional</span>' : ''}</div>${wcard}</div>
   <div class="card"><div class="card-h"><h2>Nutrition</h2><button class="link" data-a="go" data-v="nutrition">Log food ›</button></div>
@@ -423,7 +452,7 @@ function presetRange(k) {
 function reportText(from, to, R) {
   const T = R.T;
   return `Hours & pay ${from} to ${to}\nDays worked: ${T.days}\nTotal worked: ${fmtH(T.worked)}\nNormal: ${fmtH(T.normal)}\nOvertime weekday: ${fmtH(T.otWeekday)}\nOvertime weekend: ${fmtH(T.otWeekend)}\nHoliday hours: ${fmtH(T.leave)} (paid ${fmtH(T.paidLeave)})\nAbsences: ${T.absence}\nEstimated gross pay: ${S.pay.rate ? fmtMoney(T.pay) : 'set your hourly rate'}\n\n` +
-    R.rows.map(r => `${r.date}  ${r.auto ? 'Normal shift (assumed)' : logSummary(r.date)}${r.pay != null ? '  ' + fmtMoney(r.pay) : ''}`).join('\n');
+    R.rows.map(r => `${r.date}  ${r.auto ? 'Normal shift (assumed)' : r.bh ? 'Bank holiday — ' + r.e.note + ' (paid)' : logSummary(r.date)}${r.pay != null ? '  ' + fmtMoney(r.pay) : ''}`).join('\n');
 }
 function viewHours() {
   if (!UI.repFrom) [UI.repFrom, UI.repTo] = presetRange('month');
@@ -435,9 +464,10 @@ function viewHours() {
     <div class="grid2" style="margin-top:8px"><label>From<input type="date" data-c="repFrom" value="${UI.repFrom}"></label><label>To<input type="date" data-c="repTo" value="${UI.repTo}"></label></div>
     <div class="stats"><div><span class="muted small">Total worked</span><b>${fmtH(T.worked)}</b></div><div><span class="muted small">Overtime</span><b>${fmtH(T.otWeekday + T.otWeekend)}</b></div><div><span class="muted small">Est. gross pay</span><b>${S.pay.rate ? fmtMoney(T.pay) : '—'}</b></div></div>
     <div class="small"><div class="row between"><span>Days worked</span><b>${T.days}</b></div><div class="row between"><span>Normal hours</span><b>${fmtH(T.normal)}</b></div><div class="row between"><span>Overtime — weekdays${S.pay.wdOT != 1 ? ' (×' + S.pay.wdOT + ')' : ''}</span><b>${fmtH(T.otWeekday)}</b></div><div class="row between"><span>Overtime — weekends${S.pay.weOT != 1 ? ' (×' + S.pay.weOT + ')' : ''}</span><b>${fmtH(T.otWeekend)}</b></div><div class="row between"><span>Holiday hours (paid)</span><b>${fmtH(T.leave)} (${fmtH(T.paidLeave)})</b></div><div class="row between"><span>Absences</span><b>${T.absence}</b></div></div>
+    ${(() => { const H = holidayBalance(); return `<h3>Holiday allowance ${esc(fmtDate(H.ys, { month: 'short', year: 'numeric' }))}–${esc(fmtDate(H.ye, { month: 'short', year: 'numeric' }))}</h3><div class="small"><div class="row between"><span>Entitlement${H.prorata ? ' (pro rata from your start date)' : ''}</span><b>${H.entitlement} days</b></div><div class="row between"><span>Taken</span><b>${H.taken}</b></div><div class="row between"><span>Booked or bank holidays still to come</span><b>${H.booked}</b></div><div class="row between"><span>Left to book</span><b>${H.left} days</b></div></div><p class="muted small">Bank holidays count towards the ${S.pay.holidayDays} days.${S.pay.jobStart ? '' : ' Add your job start date in Settings → Pay for a first-year pro rata figure.'} Estimate; HR's figure is the one that counts.</p>`; })()}
     ${S.pay.rate ? '' : `<p class="small banner">Add your hourly rate in Settings → Pay to see pay.</p>`}
     <label class="check small" style="margin-top:8px"><input type="checkbox" data-c="assumeNormal"${S.pay.assumeNormal !== false ? ' checked' : ''}> Count unlogged weekdays (up to today) as normal ${fmtH(S.pay.contracted)} shifts</label>
-    <details><summary class="small">Day by day (${R.rows.length})</summary>${R.rows.map(r => `<div class="row between small"><span>${esc(fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span class="muted">${r.auto ? 'Normal shift (assumed)' : esc(logSummary(r.date))}${r.pay != null ? ' · ' + fmtMoney(r.pay) : ''}</span></div>`).join('') || '<p class="muted small">Nothing in this period.</p>'}</details>
+    <details><summary class="small">Day by day (${R.rows.length})</summary>${R.rows.map(r => `<div class="row between small"><span>${esc(fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span class="muted">${r.auto ? 'Normal shift (assumed)' : r.bh ? esc('Bank holiday (paid)') : esc(logSummary(r.date))}${r.pay != null ? ' · ' + fmtMoney(r.pay) : ''}</span></div>`).join('') || '<p class="muted small">Nothing in this period.</p>'}</details>
     <div class="btnrow"><button class="btn sm" data-a="repCopy">Copy summary</button><button class="btn sm" data-a="repCsv">Download CSV</button></div>
     <p class="muted small">Estimate only: gross pay before tax, National Insurance and pension. Check against your payslip; agency rates and rules vary.</p></div>`;
 }
@@ -485,7 +515,10 @@ function viewSettings() {
     <label>Contracted hours/day<input inputmode="decimal" data-c="pay" data-k="contracted" value="${esc(S.pay.contracted)}"></label>
     <label>Weekday overtime rate<select data-c="pay" data-k="wdOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.wdOT)).join('')}</select></label>
     <label>Weekend overtime rate<select data-c="pay" data-k="weOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.weOT)).join('')}</select></label>
-    <label class="span2">Default unpaid break when you log a shift (minutes)<input inputmode="numeric" data-c="pay" data-k="breakMins" value="${esc(S.pay.breakMins)}"></label></div></div>
+    <label class="span2">Default unpaid break when you log a shift (minutes)<input inputmode="numeric" data-c="pay" data-k="breakMins" value="${esc(S.pay.breakMins)}"></label>
+    <label>Holiday days per year<input inputmode="numeric" data-c="pay" data-k="holidayDays" value="${esc(S.pay.holidayDays)}"></label>
+    <label>Job start date<input type="date" data-c="payDate" data-k="jobStart" value="${esc(S.pay.jobStart || '')}"></label>
+    <label class="check span2"><input type="checkbox" data-c="bankHols"${S.pay.bankHols !== false ? ' checked' : ''}> Treat England &amp; Wales bank holidays as paid days off</label></div></div>
   <div class="card"><h2>Habits</h2>${S.habits.map((h, i) => `<div class="row between"><input data-c="habitName" data-i="${i}" value="${esc(h.n)}" maxlength="50"><button class="link danger" data-a="habitDel" data-i="${i}" aria-label="Remove habit">✕</button></div>`).join('')}
     <form data-f="habitAdd" class="row"><input name="n" placeholder="New habit" maxlength="50" required><button class="btn sm">Add</button></form></div>
   <div class="card"><h2>Your data</h2>
@@ -573,7 +606,7 @@ const ACTIONS = {
   repPreset: b => { UI.repPreset = b.dataset.k; [UI.repFrom, UI.repTo] = presetRange(b.dataset.k); rerender(); },
   repCopy: async () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), txt = reportText(UI.repFrom, UI.repTo, R); try { await navigator.clipboard.writeText(txt); toast('Summary copied.'); } catch { toast('Copy not available here.'); } },
   repCsv: () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = [['Date', 'Type', 'Start', 'Finish', 'Worked h', 'Normal h', 'OT weekday h', 'OT weekend h', 'Leave h', 'Paid', 'Reason', 'Note', 'Est. pay £'].join(',')].concat(R.rows.map(r => [r.date, r.auto ? 'Normal (assumed)' : LOG_TYPES[r.e.type], r.auto ? '' : r.e.start || '', r.auto ? '' : r.e.end || '', round(r.c.worked, 2), round(r.c.normal, 2), round(r.c.otWeekday, 2), round(r.c.otWeekend, 2), round(r.c.leave, 2), r.e.paid ? 'yes' : '', r.e.reason || '', r.e.note || '', r.pay != null ? r.pay.toFixed(2) : ''].map(q).join(',')));
+    const lines = [['Date', 'Type', 'Start', 'Finish', 'Worked h', 'Normal h', 'OT weekday h', 'OT weekend h', 'Leave h', 'Paid', 'Reason', 'Note', 'Est. pay £'].join(',')].concat(R.rows.map(r => [r.date, r.auto ? 'Normal (assumed)' : r.bh ? 'Bank holiday' : LOG_TYPES[r.e.type], r.auto ? '' : r.e.start || '', r.auto ? '' : r.e.end || '', round(r.c.worked, 2), round(r.c.normal, 2), round(r.c.otWeekday, 2), round(r.c.otWeekend, 2), round(r.c.leave, 2), r.e.paid ? 'yes' : '', r.e.reason || '', r.e.note || '', r.pay != null ? r.pay.toFixed(2) : ''].map(q).join(',')));
     download(`hours-${UI.repFrom}-to-${UI.repTo}.csv`, lines.join('\n')); },
   plan: () => { UI.showPlan = !UI.showPlan; rerender(); },
   copyPlan: async () => { const txt = JSON.stringify(buildPlan()); try { await navigator.clipboard.writeText(txt); toast('Plan copied. Paste it into Plan.gs in the sync script.'); } catch { download('daily-discipline-calendar-plan.json', txt); toast('Clipboard unavailable — plan downloaded instead.'); } },
@@ -609,7 +642,9 @@ const CHANGES = {
   repFrom: el => { if (isDate(el.value)) { UI.repFrom = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repTo = UI.repFrom; rerender(); } },
   repTo: el => { if (isDate(el.value)) { UI.repTo = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repFrom = UI.repTo; rerender(); } },
   assumeNormal: el => { S.pay.assumeNormal = el.checked; save(); rerender(); },
-  pay: el => { const k = el.dataset.k; if (k === 'rate' && el.value.trim() === '') { S.pay.rate = null; save(); return; } const v = num(el.value, 0, k === 'breakMins' ? 240 : 1000); if (v == null) return toast('Please enter a number.'); S.pay[k] = v; save(); },
+  pay: el => { const k = el.dataset.k; if (k === 'rate' && el.value.trim() === '') { S.pay.rate = null; save(); return; } const v = num(el.value, 0, k === 'breakMins' ? 240 : k === 'holidayDays' ? 60 : 1000); if (v == null) return toast('Please enter a number.'); S.pay[k] = v; save(); },
+  payDate: el => { S.pay[el.dataset.k] = isDate(el.value) ? el.value : null; save(); },
+  bankHols: el => { S.pay.bankHols = el.checked; save(); rerender(); },
   calCat: el => { S.cal.cats[el.dataset.k] = el.checked; save(); rerender(); },
   calRemind: el => { S.cal.remind[el.dataset.k] = el.checked; save(); rerender(); },
   calDays: el => { S.cal.days = +el.value; save(); rerender(); },
@@ -710,5 +745,5 @@ function boot() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.DD = { appToday, dayInfo, buildPlan, addDays, londonNow, reportRange, get state() { return S; } }; // exposed for testing
+window.DD = { appToday, dayInfo, buildPlan, addDays, londonNow, reportRange, holidayBalance, get state() { return S; } }; // exposed for testing
 document.addEventListener('DOMContentLoaded', boot);

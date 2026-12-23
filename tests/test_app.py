@@ -68,16 +68,18 @@ try:
         info = page.evaluate("(()=>{const i=DD.dayInfo('2026-12-20');return {s:i.shiftKey,w:i.workoutKey}})()")
         check('Sunday = day off + rest', info == {'s': 'off', 'w': 'rest'}, str(info))
 
-        # Calendar plan across DST changes
-        plan = page.evaluate("DD.buildPlan('2027-03-27', 3)")
+        # Calendar plan across the October 2027 clock change (avoids Easter bank holidays)
+        plan = page.evaluate("DD.buildPlan('2027-10-30', 3)")
         keys = [e['key'] for e in plan['events']]
         check('Plan: keys unique', len(keys) == len(set(keys)), f'{len(keys)} events')
-        plan2 = page.evaluate("DD.buildPlan('2027-03-27', 3)")
+        plan2 = page.evaluate("DD.buildPlan('2027-10-30', 3)")
         check('Plan: deterministic (same keys/times on regeneration)', [(e['key'], e['start'], e['end']) for e in plan['events']] == [(e['key'], e['start'], e['end']) for e in plan2['events']])
-        sleep_ev = [e for e in plan['events'] if e['key'] == 'dd-2027-03-28-sleep']
-        check('Plan: after-midnight sleep goes to next calendar date (local time, London TZ)', sleep_ev and sleep_ev[0]['start'] == '2027-03-28T23:30:00' and plan['timeZone'] == 'Europe/London', str(sleep_ev))
-        mon_work = [e for e in plan['events'] if e['key'] == 'dd-2027-03-29-work']
-        check('Plan: work 14:00–22:00 local on DST week (Google applies offset)', mon_work and mon_work[0]['start'] == '2027-03-29T14:00:00' and mon_work[0]['end'] == '2027-03-29T22:00:00', str(mon_work))
+        sleep_ev = [e for e in plan['events'] if e['key'] == 'dd-2027-11-01-sleep']
+        check('Plan: after-midnight sleep goes to next calendar date (local time, London TZ)', sleep_ev and sleep_ev[0]['start'] == '2027-11-02T00:30:00' and plan['timeZone'] == 'Europe/London', str(sleep_ev))
+        mon_work = [e for e in plan['events'] if e['key'] == 'dd-2027-11-01-work']
+        check('Plan: work 14:00–22:00 local the day after clocks change', mon_work and mon_work[0]['start'] == '2027-11-01T14:00:00' and mon_work[0]['end'] == '2027-11-01T22:00:00', str(mon_work))
+        bh = page.evaluate("DD.buildPlan('2026-12-24', 2).events.filter(e=>e.cat==='work').map(e=>e.date)")
+        check('Plan: no work event on Christmas Day bank holiday', bh == ['2026-12-24'], str(bh))
         check('Plan: all events end after they start', all(e['end'] > e['start'] for e in plan['events']))
         check('Plan: no sensitive fields in events', all(set(e) <= {'key', 'date', 'cat', 'title', 'start', 'end', 'reminder'} for e in plan['events']))
 

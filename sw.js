@@ -1,5 +1,5 @@
 /* Offline support: caches the app shell. No personal data passes through here. Bump CACHE on each release. */
-const CACHE = 'dd-shell-v2';
+const CACHE = 'dd-shell-v3';
 const SHELL = ['./', './index.html', './styles.css', './data.js', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

@@ -18,7 +18,7 @@
 
 ## Hours, overtime, holidays and pay
 - **Log**: Today → Hours → Log, or Schedule → *Log hours, overtime or leave*. Pick the date and type:
-  - **Worked**: start, finish and unpaid break. Hours over your contracted 8 on a weekday count as weekday overtime; all weekend hours count as weekend overtime.
+  - **Worked**: start, finish and unpaid break. Hours over your contracted daily hours (default 7.5) on a weekday count as weekday overtime; all weekend hours count as weekend overtime.
   - **Absence** (sick, unpaid, family, other), **Personal holiday**, **Work holiday** (bank holiday or site closed): hours, and whether paid.
 - Logging a day also switches that day's routine (overtime routine, or day off for leave). Removing the entry switches it back. Your own one-off changes are never overwritten.
 - **Report**: Schedule → *Hours & pay report*. Choose this week, last week, this month, last month or any dates. Shows total hours, overtime, holiday hours, absences and estimated gross pay. Copy the summary or download a CSV.
