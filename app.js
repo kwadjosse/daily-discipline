@@ -195,6 +195,29 @@ function entryCalc(date, e) {
   return { ...z, leave: e.type === 'absence' ? 0 : h, absence: e.type === 'absence' ? 1 : 0, paidLeave: e.paid ? h : 0 };
 }
 const payOf = c => { const r = +S.pay.rate; return r ? c.normal * r + c.otWeekday * r * S.pay.wdOT + c.otWeekend * r * S.pay.weOT + c.paidLeave * r : null; };
+function financeRows(from, to) {
+  const R = reportRange(from, to, S.pay.assumeNormal !== false), r = +S.pay.rate || 0;
+  const TYPE = { work: 'Worked', absence: 'Absence', personal: 'Personal holiday', workhol: 'Work holiday' };
+  return R.rows.map(x => ({ date: x.date, type: x.auto ? 'Normal (assumed)' : x.bh ? 'Bank holiday' : TYPE[x.e.type],
+    start: x.auto || x.bh ? '' : x.e.start || '', end: x.auto || x.bh ? '' : x.e.end || '',
+    worked: round(x.c.worked, 2), normal: round(x.c.normal, 2), otWeekday: round(x.c.otWeekday, 2), otWeekend: round(x.c.otWeekend, 2), leave: round(x.c.leave, 2),
+    paid: !!x.e.paid, reason: x.e.reason || '', note: x.bh ? x.e.note : (x.e.note || ''),
+    pay: x.pay == null ? null : round(x.pay, 2), otPay: r ? round(x.c.otWeekday * r * S.pay.wdOT + x.c.otWeekend * r * S.pay.weOT, 2) : null }));
+}
+const isLinkUrl = u => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/.test(u || '');
+async function sendToFinance(from, to) {
+  const F = S.finance || {};
+  if (!isLinkUrl(F.url) || !F.code) return toast('Add the finance sheet link and pairing code in Settings first.');
+  if (!navigator.onLine) return toast('You are offline. Try again when connected.');
+  const rows = financeRows(from, to);
+  try {
+    const res = await fetch(F.url, { method: 'POST', body: JSON.stringify({ code: F.code, from, to, rows }) });
+    const out = await res.json();
+    if (!out.ok) return toast(`Not sent: ${out.error || 'unknown error'}`);
+    S.finance.lastSent = { at: new Date().toISOString(), from, to, n: out.written }; save();
+    toast(`Sent ${out.written} day(s) to your finance sheet.`); rerender();
+  } catch (e) { toast('Could not reach the finance sheet link. Check the link and try again.'); }
+}
 function reportRange(from, to, assumeNormal = true) {
   const rows = [], today = appToday(), T = { worked: 0, normal: 0, otWeekday: 0, otWeekend: 0, leave: 0, paidLeave: 0, absence: 0, days: 0, pay: 0 };
   for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -221,6 +244,23 @@ function syncLogOverride(date, e) {
   else if (dow(date) === 0 || dow(date) === 6) shift = mins(e.end) > mins('17:00') ? 'weekendOTlong' : 'weekendOT';
   else shift = mins(e.start) < mins('14:00') ? 'weekdayOT' : 'standard';
   S.overrides[date] = e.type === 'work' ? { shift, workStart: e.start, workEnd: e.end, fromLog: true } : { shift, fromLog: true };
+}
+// UK (England, Wales, NI) 2026/27 rates from gov.uk, checked 2026-12-24: 20% basic rate on the first £37,700 of taxable pay,
+// 40% higher rate, employee NI 8% from £12,570 to £50,270 and 2% above. Estimate only: real payroll uses your tax code and pay period.
+const TAX = { basicBand: 37700, higherTop: 125140, basic: 0.2, higher: 0.4, niPT: 12570, niUEL: 50270, niMain: 0.08, niUpper: 0.02 };
+function periodFactor(from, to) {
+  const endOfMonth = d => { const [y, m] = d.split('-').map(Number); return addDays(m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`, -1); };
+  if (from.slice(8) === '01' && to === endOfMonth(to)) { const months = (+to.slice(0, 4) - +from.slice(0, 4)) * 12 + (+to.slice(5, 7) - +from.slice(5, 7)) + 1; return 12 / months; }
+  return 365 / (daysBetween(from, to) + 1);
+}
+function takeHome(gross, from, to) {
+  const P = S.pay, f = periodFactor(from, to), pension = gross * (+P.pensionPct || 0) / 100;
+  const annual = Math.max(0, (gross - pension) * f), allowance = P.taxAllowance == null ? 12570 : +P.taxAllowance;
+  const taxable = Math.max(0, annual - allowance);
+  const taxA = Math.min(taxable, TAX.basicBand) * TAX.basic + Math.max(0, Math.min(taxable, TAX.higherTop) - TAX.basicBand) * TAX.higher;
+  const niA = Math.max(0, Math.min(annual, TAX.niUEL) - TAX.niPT) * TAX.niMain + Math.max(0, annual - TAX.niUEL) * TAX.niUpper;
+  const tax = taxA / f, ni = niA / f, other = (+P.otherMonthly || 0) * 12 / f;
+  return { gross, pension, tax, ni, other, net: gross - pension - tax - ni - other };
 }
 function holidayYear(ref = appToday()) {
   const [m, d] = (S.pay.holidayYearStart || '04-01').split('-'), y = +ref.slice(0, 4);
@@ -451,7 +491,7 @@ function presetRange(k) {
 }
 function reportText(from, to, R) {
   const T = R.T;
-  return `Hours & pay ${from} to ${to}\nDays worked: ${T.days}\nTotal worked: ${fmtH(T.worked)}\nNormal: ${fmtH(T.normal)}\nOvertime weekday: ${fmtH(T.otWeekday)}\nOvertime weekend: ${fmtH(T.otWeekend)}\nHoliday hours: ${fmtH(T.leave)} (paid ${fmtH(T.paidLeave)})\nAbsences: ${T.absence}\nEstimated gross pay: ${S.pay.rate ? fmtMoney(T.pay) : 'set your hourly rate'}\n\n` +
+  return `Hours & pay ${from} to ${to}\nDays worked: ${T.days}\nTotal worked: ${fmtH(T.worked)}\nNormal: ${fmtH(T.normal)}\nOvertime weekday: ${fmtH(T.otWeekday)}\nOvertime weekend: ${fmtH(T.otWeekend)}\nHoliday hours: ${fmtH(T.leave)} (paid ${fmtH(T.paidLeave)})\nAbsences: ${T.absence}\nEstimated gross pay: ${S.pay.rate ? fmtMoney(T.pay) : 'set your hourly rate'}\nEstimated take-home: ${S.pay.rate ? fmtMoney(takeHome(T.pay, from, to).net) : '—'}\n\n` +
     R.rows.map(r => `${r.date}  ${r.auto ? 'Normal shift (assumed)' : r.bh ? 'Bank holiday — ' + r.e.note + ' (paid)' : logSummary(r.date)}${r.pay != null ? '  ' + fmtMoney(r.pay) : ''}`).join('\n');
 }
 function viewHours() {
@@ -462,14 +502,16 @@ function viewHours() {
   <div class="card"><h2>Hours & pay report</h2>
     <div class="btnrow">${[['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month']].map(([k, l]) => `<button class="btn sm${UI.repPreset === k ? ' primary' : ''}" data-a="repPreset" data-k="${k}">${l}</button>`).join('')}</div>
     <div class="grid2" style="margin-top:8px"><label>From<input type="date" data-c="repFrom" value="${UI.repFrom}"></label><label>To<input type="date" data-c="repTo" value="${UI.repTo}"></label></div>
-    <div class="stats"><div><span class="muted small">Total worked</span><b>${fmtH(T.worked)}</b></div><div><span class="muted small">Overtime</span><b>${fmtH(T.otWeekday + T.otWeekend)}</b></div><div><span class="muted small">Est. gross pay</span><b>${S.pay.rate ? fmtMoney(T.pay) : '—'}</b></div></div>
+    <div class="stats"><div><span class="muted small">Total worked</span><b>${fmtH(T.worked)}</b></div><div><span class="muted small">Overtime</span><b>${fmtH(T.otWeekday + T.otWeekend)}</b></div><div><span class="muted small">Est. take-home</span><b>${S.pay.rate ? fmtMoney(takeHome(T.pay, UI.repFrom, UI.repTo).net) : '—'}</b></div></div>
+    ${S.pay.rate ? (() => { const N = takeHome(T.pay, UI.repFrom, UI.repTo); return `<div class="small"><div class="row between"><span>Gross pay</span><b>${fmtMoney(N.gross)}</b></div>${N.pension ? `<div class="row between"><span>Pension (${S.pay.pensionPct}%)</span><b>−${fmtMoney(N.pension)}</b></div>` : ''}<div class="row between"><span>Income tax</span><b>−${fmtMoney(N.tax)}</b></div><div class="row between"><span>National Insurance</span><b>−${fmtMoney(N.ni)}</b></div>${N.other ? `<div class="row between"><span>Other deductions</span><b>−${fmtMoney(N.other)}</b></div>` : ''}<div class="row between"><span><b>Take-home (estimate)</b></span><b>${fmtMoney(N.net)}</b></div></div>`; })() : ''}
     <div class="small"><div class="row between"><span>Days worked</span><b>${T.days}</b></div><div class="row between"><span>Normal hours</span><b>${fmtH(T.normal)}</b></div><div class="row between"><span>Overtime — weekdays${S.pay.wdOT != 1 ? ' (×' + S.pay.wdOT + ')' : ''}</span><b>${fmtH(T.otWeekday)}</b></div><div class="row between"><span>Overtime — weekends${S.pay.weOT != 1 ? ' (×' + S.pay.weOT + ')' : ''}</span><b>${fmtH(T.otWeekend)}</b></div><div class="row between"><span>Holiday hours (paid)</span><b>${fmtH(T.leave)} (${fmtH(T.paidLeave)})</b></div><div class="row between"><span>Absences</span><b>${T.absence}</b></div></div>
     ${(() => { const H = holidayBalance(); return `<h3>Holiday allowance ${esc(fmtDate(H.ys, { month: 'short', year: 'numeric' }))}–${esc(fmtDate(H.ye, { month: 'short', year: 'numeric' }))}</h3><div class="small"><div class="row between"><span>Entitlement${H.prorata ? ' (pro rata from your start date)' : ''}</span><b>${H.entitlement} days</b></div><div class="row between"><span>Taken</span><b>${H.taken}</b></div><div class="row between"><span>Booked or bank holidays still to come</span><b>${H.booked}</b></div><div class="row between"><span>Left to book</span><b>${H.left} days</b></div></div><p class="muted small">Bank holidays count towards the ${S.pay.holidayDays} days.${S.pay.jobStart ? '' : ' Add your job start date in Settings → Pay for a first-year pro rata figure.'} Estimate; HR's figure is the one that counts.</p>`; })()}
     ${S.pay.rate ? '' : `<p class="small banner">Add your hourly rate in Settings → Pay to see pay.</p>`}
     <label class="check small" style="margin-top:8px"><input type="checkbox" data-c="assumeNormal"${S.pay.assumeNormal !== false ? ' checked' : ''}> Count unlogged weekdays (up to today) as normal ${fmtH(S.pay.contracted)} shifts</label>
     <details><summary class="small">Day by day (${R.rows.length})</summary>${R.rows.map(r => `<div class="row between small"><span>${esc(fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</span><span class="muted">${r.auto ? 'Normal shift (assumed)' : r.bh ? esc('Bank holiday (paid)') : esc(logSummary(r.date))}${r.pay != null ? ' · ' + fmtMoney(r.pay) : ''}</span></div>`).join('') || '<p class="muted small">Nothing in this period.</p>'}</details>
-    <div class="btnrow"><button class="btn sm" data-a="repCopy">Copy summary</button><button class="btn sm" data-a="repCsv">Download CSV</button></div>
-    <p class="muted small">Estimate only: gross pay before tax, National Insurance and pension. Check against your payslip; agency rates and rules vary.</p></div>`;
+    <div class="btnrow"><button class="btn sm" data-a="repCopy">Copy summary</button><button class="btn sm" data-a="repCsv">Download CSV</button>${S.finance && S.finance.url ? `<button class="btn sm primary" data-a="repSend">Send to finance sheet</button>` : ''}</div>
+    ${S.finance && S.finance.lastSent ? `<p class="muted small">Last sent ${esc(new Date(S.finance.lastSent.at).toLocaleString('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}: ${esc(S.finance.lastSent.from)} to ${esc(S.finance.lastSent.to)}.</p>` : ''}
+    <p class="muted small">Estimates only. Take-home uses 2026/27 tax and NI rates and your Pay settings; your real payslip depends on your tax code, pay period and any deductions not entered here. No student loan is included.</p></div>`;
 }
 
 function viewSchedule() {
@@ -516,9 +558,16 @@ function viewSettings() {
     <label>Weekday overtime rate<select data-c="pay" data-k="wdOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.wdOT)).join('')}</select></label>
     <label>Weekend overtime rate<select data-c="pay" data-k="weOT">${[1, 1.25, 1.33, 1.5, 2].map(x => opt(x, x === 1 ? 'Same as normal' : '×' + x, S.pay.weOT)).join('')}</select></label>
     <label class="span2">Default unpaid break when you log a shift (minutes)<input inputmode="numeric" data-c="pay" data-k="breakMins" value="${esc(S.pay.breakMins)}"></label>
+    <label>Tax-free allowance (£/year)<input inputmode="numeric" data-c="pay" data-k="taxAllowance" value="${esc(S.pay.taxAllowance ?? 12570)}"></label>
+    <label>Pension (% of pay)<input inputmode="decimal" data-c="pay" data-k="pensionPct" value="${esc(S.pay.pensionPct ?? 0)}"></label>
+    <label class="span2">Other deductions from pay per month (£)<input inputmode="decimal" data-c="pay" data-k="otherMonthly" value="${esc(S.pay.otherMonthly ?? 0)}" placeholder="e.g. court or loan deductions"></label>
     <label>Holiday days per year<input inputmode="numeric" data-c="pay" data-k="holidayDays" value="${esc(S.pay.holidayDays)}"></label>
     <label>Job start date<input type="date" data-c="payDate" data-k="jobStart" value="${esc(S.pay.jobStart || '')}"></label>
     <label class="check span2"><input type="checkbox" data-c="bankHols"${S.pay.bankHols !== false ? ' checked' : ''}> Treat England &amp; Wales bank holidays as paid days off</label></div></div>
+  <div class="card"><h2>Finance sheet link</h2><p class="muted small">Optional. Lets "Send to finance sheet" add your hours and estimated pay to your own Google Sheet, through a link you set up in your Google account. Only the selected period's hours are sent.</p>
+    <label>Link (ends in /exec)<input data-c="finance" data-k="url" value="${esc((S.finance || {}).url || '')}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+    <label>Pairing code<input data-c="finance" data-k="code" value="${esc((S.finance || {}).code || '')}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    ${(S.finance || {}).url ? `<button class="btn sm ghost danger" data-a="finUnlink">Remove link</button>` : ''}</div>
   <div class="card"><h2>Habits</h2>${S.habits.map((h, i) => `<div class="row between"><input data-c="habitName" data-i="${i}" value="${esc(h.n)}" maxlength="50"><button class="link danger" data-a="habitDel" data-i="${i}" aria-label="Remove habit">✕</button></div>`).join('')}
     <form data-f="habitAdd" class="row"><input name="n" placeholder="New habit" maxlength="50" required><button class="btn sm">Add</button></form></div>
   <div class="card"><h2>Your data</h2>
@@ -604,6 +653,8 @@ const ACTIONS = {
   logPick: b => { UI.logDate = b.dataset.d; UI.logType = null; rerender(); },
   logDel: b => { const d = b.dataset.d; delete S.worklog[d]; syncLogOverride(d, null); UI.logType = null; save(); toast('Entry removed.'); rerender(); },
   repPreset: b => { UI.repPreset = b.dataset.k; [UI.repFrom, UI.repTo] = presetRange(b.dataset.k); rerender(); },
+  finUnlink: () => { if (confirm('Remove the finance sheet link from this device?')) { S.finance = {}; save(); rerender(); } },
+  repSend: () => sendToFinance(UI.repFrom, UI.repTo),
   repCopy: async () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), txt = reportText(UI.repFrom, UI.repTo, R); try { await navigator.clipboard.writeText(txt); toast('Summary copied.'); } catch { toast('Copy not available here.'); } },
   repCsv: () => { const R = reportRange(UI.repFrom, UI.repTo, S.pay.assumeNormal !== false), q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [['Date', 'Type', 'Start', 'Finish', 'Worked h', 'Normal h', 'OT weekday h', 'OT weekend h', 'Leave h', 'Paid', 'Reason', 'Note', 'Est. pay £'].join(',')].concat(R.rows.map(r => [r.date, r.auto ? 'Normal (assumed)' : r.bh ? 'Bank holiday' : LOG_TYPES[r.e.type], r.auto ? '' : r.e.start || '', r.auto ? '' : r.e.end || '', round(r.c.worked, 2), round(r.c.normal, 2), round(r.c.otWeekday, 2), round(r.c.otWeekend, 2), round(r.c.leave, 2), r.e.paid ? 'yes' : '', r.e.reason || '', r.e.note || '', r.pay != null ? r.pay.toFixed(2) : ''].map(q).join(',')));
@@ -642,7 +693,11 @@ const CHANGES = {
   repFrom: el => { if (isDate(el.value)) { UI.repFrom = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repTo = UI.repFrom; rerender(); } },
   repTo: el => { if (isDate(el.value)) { UI.repTo = el.value; UI.repPreset = null; if (UI.repTo < UI.repFrom) UI.repFrom = UI.repTo; rerender(); } },
   assumeNormal: el => { S.pay.assumeNormal = el.checked; save(); rerender(); },
-  pay: el => { const k = el.dataset.k; if (k === 'rate' && el.value.trim() === '') { S.pay.rate = null; save(); return; } const v = num(el.value, 0, k === 'breakMins' ? 240 : k === 'holidayDays' ? 60 : 1000); if (v == null) return toast('Please enter a number.'); S.pay[k] = v; save(); },
+  pay: el => { const k = el.dataset.k; if (k === 'rate' && el.value.trim() === '') { S.pay.rate = null; save(); return; } const v = num(el.value, 0, k === 'breakMins' ? 240 : k === 'holidayDays' ? 60 : k === 'pensionPct' ? 50 : k === 'taxAllowance' ? 100000 : 5000); if (v == null) return toast('Please enter a number.'); S.pay[k] = v; save(); },
+  finance: el => { const k = el.dataset.k, v = el.value.trim(); S.finance = S.finance || {};
+    if (k === 'url' && v && !isLinkUrl(v)) return toast('That doesn\'t look like an Apps Script /exec link.');
+    if (k === 'code' && v && !/^[a-f0-9]{20}$/i.test(v)) return toast('Pairing code should be 20 letters and numbers.');
+    S.finance[k] = v; save(); rerender(); },
   payDate: el => { S.pay[el.dataset.k] = isDate(el.value) ? el.value : null; save(); },
   bankHols: el => { S.pay.bankHols = el.checked; save(); rerender(); },
   calCat: el => { S.cal.cats[el.dataset.k] = el.checked; save(); rerender(); },
@@ -745,5 +800,5 @@ function boot() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.DD = { appToday, dayInfo, buildPlan, addDays, londonNow, reportRange, holidayBalance, get state() { return S; } }; // exposed for testing
+window.DD = { takeHome, financeRows, appToday, dayInfo, buildPlan, addDays, londonNow, reportRange, holidayBalance, get state() { return S; } }; // exposed for testing
 document.addEventListener('DOMContentLoaded', boot);

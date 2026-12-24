@@ -219,8 +219,9 @@ const DEFAULT_STATE = () => ({
   weights: [],              // {date, kg}
   measures: [],             // {date, waist, chest, arm, thigh, hips}
   worklog: {},              // date -> { type, start, end, breakMins, hours, paid, reason, note }
-  pay: { rate: null, wdOT: 1, weOT: 1, breakMins: 30, contracted: 7.5, leaveHours: 7.5, bankHols: true, holidayDays: 30, holidayYearStart: '04-01', jobStart: null },
+  pay: { rate: null, wdOT: 1, weOT: 1, breakMins: 30, contracted: 7.5, leaveHours: 7.5, bankHols: true, holidayDays: 30, holidayYearStart: '04-01', jobStart: null, taxAllowance: 12570, pensionPct: 0, otherMonthly: 0 },
   migrations: {},
+  finance: {},               // { url, code, lastSent } — finance sheet link (optional)
   cal: {
     cats: { work: true, workout: true, meals: false, sleep: true, projects: true, routine: false },
     remind: { work: true, workout: true, meals: false, sleep: false, projects: false, routine: false },
